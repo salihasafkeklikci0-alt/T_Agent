@@ -12,7 +12,8 @@ use agent_core::error::{AgentError, Result};
 use agent_core::redaction::mask_text;
 use agent_core::screen_parser::ScreenParser;
 use agent_core::types::{BBox, CapturedFrame, ElementRole, ScreenElement, ScreenParseResult};
-use uiautomation::types::{ControlType, Handle};
+use uiautomation::core::{UICacheRequest, UITreeWalker};
+use uiautomation::types::{ControlType, Handle, UIProperty};
 use uiautomation::{UIAutomation, UIElement};
 
 /// Maksimum ağaç derinliği.
@@ -315,33 +316,34 @@ impl UiAParser {
     fn element_of(
         &self,
         el: &UIElement,
+        props: Props,
         counter: &mut u32,
         apps: &mut HashMap<u32, String>,
     ) -> Option<(ScreenElement, String)> {
+        let Props {
+            ct,
+            offscreen,
+            is_control,
+            rect,
+            name,
+            class_name,
+            automation_id,
+            is_password,
+            pid,
+            ..
+        } = props;
         // Gizli/çevrimdışı öğeler ve denetim dışı metin yaprakları elenir.
-        if el.is_offscreen().unwrap_or(false) {
+        if offscreen {
             return None;
         }
-        let ct = el.get_control_type().unwrap_or(ControlType::Custom);
-        let is_control = el.is_control_element().unwrap_or(false);
         if !is_control && !matches!(ct, ControlType::Text | ControlType::Document) {
             return None;
         }
-        let rect = el.get_bounding_rectangle().ok()?;
-        let (left, top, w, h) = (
-            rect.get_left(),
-            rect.get_top(),
-            rect.get_width(),
-            rect.get_height(),
-        );
+        let (left, top, w, h) = rect?;
         if w <= 0 || h <= 0 {
             return None;
         }
-        let name = sanitize(&el.get_name().unwrap_or_default());
-        let class_name = el.get_classname().unwrap_or_default();
-        let automation_id = el.get_automation_id().unwrap_or_default();
-        let is_password = el.is_password().unwrap_or(false);
-        let pid = el.get_process_id().unwrap_or(0);
+        let name = sanitize(&name);
         let role = map_control_type(ct, &class_name);
         let confidence = if name.is_empty() { 0.55 } else { 0.95 };
         // Metin kutusu/belge içeriği: modelin ve doğrulayıcının sonucu
@@ -417,11 +419,113 @@ pub fn foreground_process_name() -> Option<String> {
     }
 }
 
-fn handle_of(el: &UIElement) -> Option<isize> {
-    el.get_native_window_handle().ok().map(|h| {
-        let raw: isize = h.into();
-        raw
-    })
+/// Ayrıştırmada okunan öğe özellikleri. UIA önbelleğiyle (CacheRequest)
+/// hepsi gezinme çağrısıyla birlikte tek süreçler arası turda gelir; öğe
+/// başına ~10 ayrı COM çağrısı yerine bir. Önbellek yoksa canlı okunur.
+struct Props {
+    ct: ControlType,
+    offscreen: bool,
+    is_control: bool,
+    rect: Option<(i32, i32, i32, i32)>,
+    name: String,
+    class_name: String,
+    automation_id: String,
+    is_password: bool,
+    pid: u32,
+    hwnd: Option<isize>,
+}
+
+/// Önbelleğe alınacak özellikler ([`Props`] alanları).
+const CACHED_PROPERTIES: [UIProperty; 10] = [
+    UIProperty::ControlType,
+    UIProperty::IsOffscreen,
+    UIProperty::IsControlElement,
+    UIProperty::BoundingRectangle,
+    UIProperty::Name,
+    UIProperty::ClassName,
+    UIProperty::AutomationId,
+    UIProperty::IsPassword,
+    UIProperty::ProcessId,
+    UIProperty::NativeWindowHandle,
+];
+
+fn cache_request(automation: &UIAutomation) -> Option<UICacheRequest> {
+    let req = automation.create_cache_request().ok()?;
+    for p in CACHED_PROPERTIES {
+        req.add_property(p).ok()?;
+    }
+    Some(req)
+}
+
+fn rect_of(r: uiautomation::types::Rect) -> (i32, i32, i32, i32) {
+    (r.get_left(), r.get_top(), r.get_width(), r.get_height())
+}
+
+impl Props {
+    fn read(el: &UIElement) -> Self {
+        match el.get_cached_control_type() {
+            Ok(ct) => Self::cached(el, ct),
+            Err(_) => Self::live(el),
+        }
+    }
+
+    fn cached(el: &UIElement, ct: ControlType) -> Self {
+        let flag = |p: UIProperty| {
+            el.get_cached_property_value(p)
+                .ok()
+                .and_then(|v| TryInto::<bool>::try_into(v).ok())
+                .unwrap_or(false)
+        };
+        Self {
+            ct,
+            offscreen: flag(UIProperty::IsOffscreen),
+            is_control: flag(UIProperty::IsControlElement),
+            rect: el.get_cached_bounding_rectangle().ok().map(rect_of),
+            name: el.get_cached_name().unwrap_or_default(),
+            class_name: el.get_cached_classname().unwrap_or_default(),
+            automation_id: el.get_cached_automation_id().unwrap_or_default(),
+            is_password: flag(UIProperty::IsPassword),
+            pid: el.get_cached_process_id().unwrap_or(0) as u32,
+            hwnd: el.get_cached_native_window_handle().ok().map(Into::into),
+        }
+    }
+
+    fn live(el: &UIElement) -> Self {
+        Self {
+            ct: el.get_control_type().unwrap_or(ControlType::Custom),
+            offscreen: el.is_offscreen().unwrap_or(false),
+            is_control: el.is_control_element().unwrap_or(false),
+            rect: el.get_bounding_rectangle().ok().map(rect_of),
+            name: el.get_name().unwrap_or_default(),
+            class_name: el.get_classname().unwrap_or_default(),
+            automation_id: el.get_automation_id().unwrap_or_default(),
+            is_password: el.is_password().unwrap_or(false),
+            pid: el.get_process_id().unwrap_or(0),
+            hwnd: el.get_native_window_handle().ok().map(Into::into),
+        }
+    }
+}
+
+fn first_child(
+    w: &UITreeWalker,
+    el: &UIElement,
+    cache: Option<&UICacheRequest>,
+) -> Option<UIElement> {
+    match cache {
+        Some(c) => w.get_first_child_build_cache(el, c).ok(),
+        None => w.get_first_child(el).ok(),
+    }
+}
+
+fn next_sibling(
+    w: &UITreeWalker,
+    el: &UIElement,
+    cache: Option<&UICacheRequest>,
+) -> Option<UIElement> {
+    match cache {
+        Some(c) => w.get_next_sibling_build_cache(el, c).ok(),
+        None => w.get_next_sibling(el).ok(),
+    }
 }
 
 impl ScreenParser for UiAParser {
@@ -429,9 +533,13 @@ impl ScreenParser for UiAParser {
         let automation = UIAutomation::new()
             .or_else(|_| UIAutomation::new_direct())
             .map_err(|e| AgentError::Parse(format!("UIAutomation başlatılamadı: {e}")))?;
-        let root = automation
-            .get_root_element()
-            .map_err(|e| AgentError::Parse(format!("kök eleman alınamadı: {e}")))?;
+        let cache = cache_request(&automation);
+        let cache = cache.as_ref();
+        let root = match cache {
+            Some(c) => automation.get_root_element_build_cache(c),
+            None => automation.get_root_element(),
+        }
+        .map_err(|e| AgentError::Parse(format!("kök eleman alınamadı: {e}")))?;
         let walker = automation
             .create_tree_walker()
             .map_err(|e| AgentError::Parse(format!("ağaç yürücüsü: {e}")))?;
@@ -448,8 +556,12 @@ impl ScreenParser for UiAParser {
         let fg = foreground_window();
         let mut starts: Vec<(UIElement, usize)> = Vec::new();
         if let Some(h) = fg {
-            if let Ok(el) = automation.element_from_handle(Handle::from(h)) {
-                if el.get_process_id().unwrap_or(0) != own_pid {
+            let el = match cache {
+                Some(c) => automation.element_from_handle_build_cache(Handle::from(h), c),
+                None => automation.element_from_handle(Handle::from(h)),
+            };
+            if let Ok(el) = el {
+                if Props::read(&el).pid != own_pid {
                     starts.push((el, 1));
                 }
             }
@@ -462,37 +574,35 @@ impl ScreenParser for UiAParser {
                 if elements.len() >= self.max_elements {
                     break;
                 }
+                let props = Props::read(&el);
                 if depth == 1 {
                     // Üst düzey pencere: kendi uygulamamızı ve zaten gezilen
                     // ön plan penceresini (ikinci turda) atla.
-                    if el.get_process_id().unwrap_or(0) == own_pid {
+                    if props.pid == own_pid {
                         continue;
                     }
-                    if start_depth == 0 && fg.is_some() && handle_of(&el) == fg {
+                    if start_depth == 0 && fg.is_some() && props.hwnd == fg {
                         continue;
                     }
                 }
                 if depth < self.max_depth {
                     // Çocukları ters sırayla yığına koy ki ilk kardeş önce işlensin.
                     let mut children = Vec::new();
-                    if let Ok(first) = walker.get_first_child(&el) {
-                        let mut current = first;
-                        loop {
-                            children.push(current.clone());
-                            if children.len() >= MAX_SIBLINGS {
-                                break;
-                            }
-                            match walker.get_next_sibling(&current) {
-                                Ok(next) => current = next,
-                                Err(_) => break,
-                            }
-                        }
+                    let mut next = first_child(&walker, &el, cache);
+                    while let Some(current) = next {
+                        next = if children.len() + 1 >= MAX_SIBLINGS {
+                            None
+                        } else {
+                            next_sibling(&walker, &current, cache)
+                        };
+                        children.push(current);
                     }
                     for child in children.into_iter().rev() {
                         stack.push((child, depth + 1));
                     }
                 }
-                if let Some((element, text)) = self.element_of(&el, &mut counter, &mut apps) {
+                if let Some((element, text)) = self.element_of(&el, props, &mut counter, &mut apps)
+                {
                     if !text.is_empty() {
                         texts.push(text);
                     }
