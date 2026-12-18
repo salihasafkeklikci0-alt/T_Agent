@@ -1100,7 +1100,9 @@ tıklayıp tekrar deneyin.",
         tokio::time::sleep(self.config.settle_min.min(max)).await;
         let before = self.observed_frame_hash.lock().ok().and_then(|h| *h);
         let mut previous: Option<u64> = None;
-        while started.elapsed() < max {
+        // Yakalama süresi sınırı aşmasın diye son yakalama payı bırakılır.
+        let last_capture = max.saturating_sub(Duration::from_millis(150));
+        while started.elapsed() < last_capture {
             if self.kill.is_active() {
                 return;
             }
