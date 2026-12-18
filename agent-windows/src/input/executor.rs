@@ -24,7 +24,7 @@ use agent_core::error::{AgentError, Result};
 use agent_core::overlay_renderer::{CursorStyle, OverlayRenderer};
 use agent_core::types::{Action, ActionOutcome, MouseButton};
 
-use super::{is_extended_key, judge_typing, split_combo, vk, TypeCheck};
+use super::{is_extended_key, judge_typing, split_combo, vk, HeldInputs, TypeCheck};
 use crate::uia;
 
 use windows::Win32::Foundation::POINT;
@@ -76,6 +76,9 @@ pub struct WindowsExecutor {
     /// Son sol tıklamanın ekran noktası; ardından gelen yazma bu noktadaki
     /// pencereye gitmelidir. Klavye eylemi gelince tüketilir.
     last_click: Mutex<Option<(i32, i32)>>,
+    /// Basılıp henüz bırakılmamış sentetik tuş/düğmeler. Durdurmada görev
+    /// geleceği bas-bırak arasında düşürülürse bunlar takılı kalırdı.
+    held: Mutex<HeldInputs>,
 }
 
 impl WindowsExecutor {
@@ -84,6 +87,7 @@ impl WindowsExecutor {
             kill: AtomicBool::new(false),
             overlay,
             last_click: Mutex::new(None),
+            held: Mutex::new(HeldInputs::default()),
         }
     }
 
@@ -148,8 +152,79 @@ impl WindowsExecutor {
         self.key_event(code, true)
     }
 
-    /// Fare düğmesi bas/ bırak: UWP yolu varsa o, yoksa SendInput.
+    /// Fare düğmesi bas/ bırak; basılı düğmeler kaydedilir. Durdurmada
+    /// zaten bırakılmış bir düğme için "bırak" tekrar gönderilmez.
     fn mouse_button(&self, flags: MOUSE_EVENT_FLAGS) -> Result<()> {
+        if let Some(up) = up_flag_of(flags) {
+            self.inject_mouse(flags)?;
+            if let Ok(mut h) = self.held.lock() {
+                h.press_button(up.0);
+            }
+            self.release_if_killed();
+            return Ok(());
+        }
+        let was_held = self
+            .held
+            .lock()
+            .map(|mut h| h.release_button(flags.0))
+            .unwrap_or(true);
+        if was_held {
+            self.inject_mouse(flags)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Bir tuş olayı (bas/ bırak); basılı tuşlar kaydedilir. Durdurmada
+    /// zaten bırakılmış bir tuş için "bırak" tekrar gönderilmez.
+    fn key_event(&self, code: u16, up: bool) -> Result<()> {
+        if up {
+            let was_held = self
+                .held
+                .lock()
+                .map(|mut h| h.release_key(code))
+                .unwrap_or(true);
+            return if was_held {
+                self.inject_key(code, true)
+            } else {
+                Ok(())
+            };
+        }
+        self.inject_key(code, false)?;
+        if let Ok(mut h) = self.held.lock() {
+            h.press_key(code);
+        }
+        self.release_if_killed();
+        Ok(())
+    }
+
+    /// "Bas" gönderilirken durdurma geldiyse (yarış) basılanı hemen bırak.
+    fn release_if_killed(&self) {
+        if self.kill.load(Ordering::SeqCst) {
+            self.release_held();
+        }
+    }
+
+    /// Ajanın basılı tuttuğu tuş ve düğmeleri bırakır; başka girdiye dokunmaz.
+    fn release_held(&self) {
+        let (keys, buttons) = match self.held.lock() {
+            Ok(mut h) => h.drain(),
+            Err(_) => return,
+        };
+        for code in keys {
+            if let Err(e) = self.inject_key(code, true) {
+                tracing::warn!("durdurmada tuş bırakılamadı (0x{code:02X}): {e}");
+            }
+        }
+        for up in buttons {
+            if let Err(e) = self.inject_mouse(MOUSE_EVENT_FLAGS(up)) {
+                tracing::warn!("durdurmada fare düğmesi bırakılamadı: {e}");
+            }
+        }
+    }
+
+    /// Fare düğmesi olayı: UWP yolu varsa o, yoksa SendInput.
+    fn inject_mouse(&self, flags: MOUSE_EVENT_FLAGS) -> Result<()> {
         #[cfg(feature = "uwp-injector")]
         {
             if let Some(res) = uwp::attempt_mouse(flags, 0) {
@@ -161,7 +236,7 @@ impl WindowsExecutor {
 
     /// Bir tuş olayı (bas/ bırak): önce SendInput (tarama kodlu), başarısız
     /// olursa UWP yolu.
-    fn key_event(&self, code: u16, up: bool) -> Result<()> {
+    fn inject_key(&self, code: u16, up: bool) -> Result<()> {
         match send_key(code, up) {
             Ok(()) => Ok(()),
             Err(e) => {
@@ -252,6 +327,19 @@ fn done(detail: impl Into<String>) -> ActionOutcome {
     ActionOutcome {
         success: true,
         detail: detail.into(),
+    }
+}
+
+/// Bir "bas" bayrağının karşılığı olan "bırak" bayrağı; "bas" değilse `None`.
+fn up_flag_of(flags: MOUSE_EVENT_FLAGS) -> Option<MOUSE_EVENT_FLAGS> {
+    if flags == MOUSEEVENTF_LEFTDOWN {
+        Some(MOUSEEVENTF_LEFTUP)
+    } else if flags == MOUSEEVENTF_RIGHTDOWN {
+        Some(MOUSEEVENTF_RIGHTUP)
+    } else if flags == MOUSEEVENTF_MIDDLEDOWN {
+        Some(MOUSEEVENTF_MIDDLEUP)
+    } else {
+        None
     }
 }
 
@@ -689,6 +777,9 @@ içeriği okunamadığı için ulaştığı doğrulanamadı, ekrandan kontrol et
         self.kill.store(active, Ordering::SeqCst);
         if active {
             tracing::warn!("kill switch etkin — girdi enjeksiyonu kapatıldı");
+            // Görev geleceği bas-bırak arasında düşürülür; ajanın bastığı ve
+            // hâlâ basılı olan girdiler burada bırakılır.
+            self.release_held();
         }
     }
 
