@@ -1,0 +1,150 @@
+[1m[92m  Downloaded[0m ndarray v0.16.1
+[1m[92m  Downloaded[0m syn v2.0.119
+[1m[92m  Downloaded[0m syn v3.0.10
+[1m[92m  Downloaded[0m zerocopy v0.8.66
+[1m[92m  Downloaded[0m regex-syntax v0.8.12
+[1m[92m  Downloaded[0m tracing v0.1.44
+[1m[92m  Downloaded[0m spm_precompiled v0.1.4
+[1m[92m  Downloaded[0m regex-automata v0.4.19
+[1m[92m  Downloaded[0m tokio v1.54.1
+[1m[92m  Downloaded[0m pxfm v0.2.2
+[1m[92m   Compiling[0m proc-macro2 v1.0.107
+[1m[92m   Compiling[0m quote v1.0.47
+[1m[92m   Compiling[0m unicode-ident v1.0.27
+[1m[92m   Compiling[0m autocfg v1.5.1
+[1m[92m   Compiling[0m cfg-if v1.0.5
+[1m[92m   Compiling[0m memchr v2.8.4
+[1m[92m   Compiling[0m serde_core v1.0.229
+[1m[92m   Compiling[0m num-traits v0.2.19
+[1m[92m   Compiling[0m serde v1.0.229
+[1m[92m   Compiling[0m crossbeam-utils v0.8.23
+[1m[92m   Compiling[0m fnv v1.0.7
+[1m[92m   Compiling[0m strsim v0.11.1
+[1m[92m   Compiling[0m ident_case v1.0.1
+[1m[92m   Compiling[0m zerocopy v0.8.66
+[1m[92m   Compiling[0m syn v3.0.10
+[1m[92m   Compiling[0m syn v2.0.119
+[1m[92m   Compiling[0m crossbeam-epoch v0.9.21
+[1m[92m   Compiling[0m crossbeam-deque v0.8.8
+[1m[92m   Compiling[0m getrandom v0.3.4
+[1m[92m   Compiling[0m simd-adler32 v0.3.10
+[1m[92m   Compiling[0m getrandom v0.4.3
+[1m[92m   Compiling[0m pin-project-lite v0.2.19
+[1m[92m   Compiling[0m aho-corasick v1.1.5
+[1m[92m   Compiling[0m serde_derive v1.0.229
+[1m[92m   Compiling[0m darling_core v0.20.11
+[1m[92m   Compiling[0m zmij v1.0.23
+[1m[92m   Compiling[0m regex-syntax v0.8.12
+[1m[92m   Compiling[0m rustversion v1.0.23
+[1m[92m   Compiling[0m futures-sink v0.3.34
+[1m[92m   Compiling[0m crc32fast v1.5.6
+[1m[92m   Compiling[0m once_cell v1.21.4
+[1m[92m   Compiling[0m futures-core v0.3.34
+[1m[92m   Compiling[0m rayon-core v1.13.0
+[1m[92m   Compiling[0m adler2 v2.0.1
+[1m[92m   Compiling[0m futures-channel v0.3.34
+[1m[92m   Compiling[0m darling_macro v0.20.11
+[1m[92m   Compiling[0m futures-macro v0.3.34
+[1m[92m   Compiling[0m darling v0.20.11
+[1m[92m   Compiling[0m regex-automata v0.4.19
+[1m[92m   Compiling[0m matrixmultiply v0.3.11
+[1m[92m   Compiling[0m pkg-config v0.3.34
+[1m[92m   Compiling[0m thiserror v2.0.21
+[1m[92m   Compiling[0m version_check v0.9.5
+[1m[92m   Compiling[0m futures-io v0.3.34
+[1m[92m   Compiling[0m slab v0.4.12
+[1m[92m   Compiling[0m futures-task v0.3.34
+[1m[92m   Compiling[0m windows-link v0.2.1
+[1m[92m   Compiling[0m itoa v1.0.19
+[1m[92m   Compiling[0m serde_json v1.0.155
+[1m[92m   Compiling[0m either v1.19.0
+[1m[92m   Compiling[0m futures-util v0.3.34
+[1m[92m   Compiling[0m ahash v0.8.17
+[1m[92m   Compiling[0m ort-sys v2.0.0-rc.10
+[1m[92m   Compiling[0m rand_core v0.9.5
+[1m[92m   Compiling[0m derive_builder_core v0.20.2
+[1m[92m   Compiling[0m miniz_oxide v0.9.1
+[1m[92m   Compiling[0m ppv-lite86 v0.2.21
+[1m[92m   Compiling[0m thiserror-impl v2.0.21
+[1m[92m   Compiling[0m paste v1.0.15
+[1m[92m   Compiling[0m rawpointer v0.2.1
+[1m[92m   Compiling[0m esaxx-rs v0.1.10
+[1m[92m   Compiling[0m minimal-lexical v0.2.1
+[1m[92m   Compiling[0m bit-vec v0.8.0
+[1m[92m   Compiling[0m nom v7.1.3
+[1m[92m   Compiling[0m bit-set v0.8.0
+[1m[92m   Compiling[0m flate2 v1.1.11
+[1m[92m   Compiling[0m rand_chacha v0.9.0
+[1m[92m   Compiling[0m futures-executor v0.3.34
+[1m[92m   Compiling[0m castaway v0.2.4
+[1m[92m   Compiling[0m derive_builder_macro v0.20.2
+[1m[92m   Compiling[0m regex v1.13.2
+[1m[92m   Compiling[0m rayon v1.12.0
+[1m[92m   Compiling[0m itertools v0.14.0
+[1m[92m   Compiling[0m miniz_oxide v0.8.9
+[1m[92m   Compiling[0m tracing-core v0.1.36
+[1m[92m   Compiling[0m monostate-impl v0.1.18
+[1m[92m   Compiling[0m tracing-attributes v0.1.31
+[1m[92m   Compiling[0m tokio-macros v2.7.2
+[1m[92m   Compiling[0m fdeflate v0.3.7
+[1m[92m   Compiling[0m num-integer v0.1.47
+[1m[92m   Compiling[0m num-complex v0.4.6
+[1m[92m   Compiling[0m ryu v1.0.23
+[1m[92m   Compiling[0m unicode-segmentation v1.13.3
+[1m[92m   Compiling[0m bitflags v2.13.2
+[1m[92m   Compiling[0m macro_rules_attribute-proc_macro v0.2.3
+[1m[92m   Compiling[0m bytes v1.12.2
+[1m[92m   Compiling[0m smallvec v1.16.6
+[1m[92m   Compiling[0m base64 v0.13.1
+[1m[92m   Compiling[0m static_assertions v1.1.0
+[1m[92m   Compiling[0m pastey v0.2.3
+[1m[92m   Compiling[0m zune-core v0.5.5
+[1m[92m   Compiling[0m pxfm v0.2.2
+[1m[92m   Compiling[0m zune-jpeg v0.5.17
+[1m[92m   Compiling[0m spm_precompiled v0.1.4
+[1m[92m   Compiling[0m macro_rules_attribute v0.2.3
+[1m[92m   Compiling[0m tokio v1.54.1
+[1m[92m   Compiling[0m compact_str v0.9.1
+[1m[92m   Compiling[0m unicode-normalization-alignments v0.1.12
+[1m[92m   Compiling[0m moxcms v0.8.2
+[1m[92m   Compiling[0m png v0.18.1
+[1m[92m   Compiling[0m tracing v0.1.44
+[1m[92m   Compiling[0m ndarray v0.16.1
+[1m[92m   Compiling[0m monostate v0.1.18
+[1m[92m   Compiling[0m rayon-cond v0.4.0
+[1m[92m   Compiling[0m derive_builder v0.20.2
+[1m[92m   Compiling[0m futures v0.3.34
+[1m[92m   Compiling[0m rand v0.9.5
+[1m[92m   Compiling[0m fancy-regex v0.14.0
+[1m[92m   Compiling[0m chrono v0.4.45
+[1m[92m   Compiling[0m libloading v0.8.9
+[1m[92m   Compiling[0m uuid v1.29.3
+[1m[92m   Compiling[0m dary_heap v0.3.9
+[1m[92m   Compiling[0m async-trait v0.1.92
+[1m[92m   Compiling[0m log v0.4.35
+[1m[92m   Compiling[0m byteorder-lite v0.1.0
+[1m[92m   Compiling[0m unicode_categories v0.1.1
+[1m[92m   Compiling[0m bytemuck v1.25.2
+[1m[92m   Compiling[0m base64 v0.22.1
+[1m[92m   Compiling[0m smallvec v2.0.0-alpha.10
+[1m[92m   Compiling[0m agent-core v0.9.0 (D:\a\T_Agent\T_Agent\agent-core)
+[1m[92m   Compiling[0m ort v2.0.0-rc.10
+[1m[92m   Compiling[0m image v0.25.10
+[1m[92m   Compiling[0m tokenizers v0.22.2
+[1m[92m   Compiling[0m agent-goclick v0.9.0 (D:\a\T_Agent\T_Agent\agent-goclick)
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 1m 31s
+[1m[92m     Running[0m unittests src\lib.rs (target\release\build\agent-goclick/dd9e02990b694d98\out\agent_goclick-dd9e02990b694d98.exe)
+
+running 2 tests
+test tests::parses_first_two_locations ... ok
+nokta: 0.862,0.878
+test tests::real_model_finds_a_button_when_available ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.68s
+
+[1m[92m   Doc-tests[0m agent_goclick
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
