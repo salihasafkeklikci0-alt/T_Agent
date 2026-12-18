@@ -28,45 +28,27 @@ const TICK_US: u64 = 8_000;
 /// İmleç animasyonu yakınsama eşiği (piksel).
 #[allow(dead_code)]
 const CURSOR_EPS: f64 = 0.5;
-/// Hareket süresi sınırları (ms). Süre mesafeyle birlikte uzar.
-const MOVE_MIN_MS: f64 = 280.0;
-const MOVE_MAX_MS: f64 = 750.0;
-/// Hareket yolunun eğriliği (mesafenin oranı) ve üst sınırı (px).
-const CURVE_RATIO: f64 = 0.18;
-const CURVE_MAX: f64 = 90.0;
+/// Hareket süresi sınırları (ms). Süre mesafeyle birlikte uzar; gerçek
+/// imlecin yolculuğuyla aynıdır (DeskDive: 90–220 ms, ease-out).
+const MOVE_MIN_MS: f64 = 90.0;
+const MOVE_MAX_MS: f64 = 220.0;
+const MOVE_MS_PER_PX: f64 = 0.20;
 /// Tıklama dalgası süresi (ms).
 pub const RIPPLE_MS: u128 = 520;
 
 /// Mesafeye göre hareket süresi (ms).
 fn move_duration_ms(dist: f64) -> f64 {
-    (MOVE_MIN_MS + dist * 0.35).clamp(MOVE_MIN_MS, MOVE_MAX_MS)
+    (MOVE_MIN_MS + dist * MOVE_MS_PER_PX).clamp(MOVE_MIN_MS, MOVE_MAX_MS)
 }
 
-/// Yumuşak başlayıp yumuşak biten eğri (ease-in-out cubic).
-fn ease_in_out(t: f64) -> f64 {
-    if t < 0.5 {
-        4.0 * t * t * t
-    } else {
-        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
-    }
+/// Hızlı başlayıp yumuşak duran eğri (ease-out quad); gerçek imleçle aynı.
+fn ease_out(t: f64) -> f64 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(2)
 }
 
-/// Başlangıçtan hedefe hafif kavisli (ikinci derece Bezier) yol üzerindeki nokta.
-fn curved_point(from: (f64, f64), to: (f64, f64), t: f64) -> (f64, f64) {
-    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-    let dist = (dx * dx + dy * dy).sqrt();
-    if dist < 1.0 {
-        return to;
-    }
-    // Kontrol noktası: orta noktadan yola dik yönde kaydırılır (insan eli gibi).
-    let bend = (dist * CURVE_RATIO).min(CURVE_MAX);
-    let (nx, ny) = (-dy / dist, dx / dist);
-    let ctrl = (from.0 + dx * 0.5 + nx * bend, from.1 + dy * 0.5 + ny * bend);
-    let u = 1.0 - t;
-    (
-        u * u * from.0 + 2.0 * u * t * ctrl.0 + t * t * to.0,
-        u * u * from.1 + 2.0 * u * t * ctrl.1 + t * t * to.1,
-    )
+/// Başlangıçtan hedefe düz yol üzerindeki nokta (gerçek imleçle aynı yol).
+fn path_point(from: (f64, f64), to: (f64, f64), t: f64) -> (f64, f64) {
+    (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)
 }
 
 /// Süren bir imleç hareketi.
@@ -88,7 +70,7 @@ pub struct OverlayState {
     pub cursor_style: CursorStyle,
     pub highlight: Option<(BBox, HighlightStyle)>,
     pub tooltip: Option<(String, f64, f64)>,
-    /// Süren hareket (kavisli, ease-in-out).
+    /// Süren hareket (ease-out).
     pub movement: Option<CursorMove>,
     /// Son tıklama anı (dalga animasyonu için).
     pub click_at: Option<Instant>,
@@ -123,7 +105,7 @@ impl OverlayState {
         }
     }
 
-    /// İmleci yeni hedefe kavisli bir yolla götürmeye başlar.
+    /// İmleci yeni hedefe götürmeye başlar.
     pub fn start_move(&mut self, to: (f64, f64), now: Instant) {
         let from = self.cursor_pos;
         let dist = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2)).sqrt();
@@ -150,7 +132,7 @@ impl OverlayState {
 
     /// `now` anına göre animasyonları ilerletir (test ve önizleme için).
     pub fn advance_at(&mut self, now: Instant) {
-        // Hedef doğrudan değiştiyse (hareket başlatılmadan) yine kavisli git.
+        // Hedef doğrudan değiştiyse (hareket başlatılmadan) yine yumuşakça git.
         if let Some(target) = self.cursor {
             let moving_to = self.movement.map(|m| m.to);
             if moving_to != Some(target) && self.cursor_pos != target {
@@ -163,7 +145,7 @@ impl OverlayState {
             self.cursor_pos = if t >= 1.0 {
                 m.to
             } else {
-                curved_point(m.from, m.to, ease_in_out(t))
+                path_point(m.from, m.to, ease_out(t))
             };
             if t >= 1.0 {
                 self.movement = None;
@@ -352,15 +334,16 @@ mod tests {
     }
 
     #[test]
-    fn cursor_moves_on_a_curve_and_stops_dirty() {
+    fn cursor_travels_with_the_real_pointer_and_stops_dirty() {
         let mut state = OverlayState::initial();
         let t0 = Instant::now();
         state.start_move((400.0, 0.0), t0);
         let dur = state.movement.unwrap().duration_ms;
-        // Yolun ortasında imleç düz çizginin dışında (kavis).
+        assert!((dur - 170.0).abs() < 1e-9, "400 px -> 90 + 0.2*400 ms");
+        // Ease-out: sürenin yarısında yolun yarısından fazlası alınmış olur.
         state.advance_at(t0 + Duration::from_millis((dur / 2.0) as u64));
-        assert!(state.cursor_pos.1.abs() > 10.0, "yol kavisli olmalı");
-        assert!(state.cursor_pos.0 > 100.0 && state.cursor_pos.0 < 300.0);
+        assert!(state.cursor_pos.0 > 250.0 && state.cursor_pos.0 < 400.0);
+        assert_eq!(state.cursor_pos.1, 0.0);
         // Süre bitince tam hedefte.
         state.advance_at(t0 + Duration::from_millis(dur as u64 + 20));
         assert_eq!(state.cursor_pos, (400.0, 0.0));
@@ -372,12 +355,12 @@ mod tests {
 
     #[test]
     fn easing_is_smooth_at_both_ends() {
-        assert_eq!(ease_in_out(0.0), 0.0);
-        assert_eq!(ease_in_out(1.0), 1.0);
-        assert!(ease_in_out(0.1) < 0.1);
-        assert!(ease_in_out(0.9) > 0.9);
-        assert!(move_duration_ms(5.0) >= MOVE_MIN_MS);
-        assert!(move_duration_ms(5000.0) <= MOVE_MAX_MS);
+        assert_eq!(ease_out(0.0), 0.0);
+        assert_eq!(ease_out(1.0), 1.0);
+        assert!(ease_out(0.1) > 0.1);
+        assert!(ease_out(0.9) < 1.0);
+        assert_eq!(move_duration_ms(5.0), 91.0);
+        assert_eq!(move_duration_ms(5000.0), MOVE_MAX_MS);
     }
 
     #[test]

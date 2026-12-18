@@ -8,6 +8,7 @@
 //! | overlay | Yapay zekâ imleci: `WS_EX_LAYERED` pencere + tiny-skia 125 Hz render → `OverlayRenderer` |
 //! | secrets | `keyring` → Windows Credential Manager (DPAPI) |
 //! | hotkey  | Global kill switch kısayolu (`Ctrl+Alt+Shift+K`) |
+//! | takeover | Fiziksel devralma: kullanıcı fareyi/klavyeyi kullanınca ajan durur (DeskDive) |
 //!
 //! Windows dışı derlemelerde mock uygulamalar döner (geliştirme/test için);
 //! üretim hedefi Windows'tur.
@@ -24,6 +25,7 @@ pub mod hotkey;
 pub mod input;
 pub mod overlay;
 pub mod secrets;
+pub mod takeover;
 
 #[cfg(windows)]
 pub mod uia;
@@ -107,3 +109,4 @@ pub fn unsupported(what: &str) -> AgentError {
 }
 
 pub use hotkey::{spawn_kill_hotkey, KillCallback};
+pub use takeover::{spawn_takeover_watch, TakeoverKind};

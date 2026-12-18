@@ -106,24 +106,28 @@ pub fn force_opaque(rgba: &mut [u8]) {
     }
 }
 
-/// RGBA kareyi PNG'ye kodlar (alpha zorlanarak).
+/// RGBA kareyi PNG'ye kodlar. Alfa kanalı atılır (RGB) ve hızlı sıkıştırma
+/// kullanılır: modele giden görüntü daha çabuk hazırlanır ve küçülür.
 pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
     let expected = width as usize * height as usize * 4;
     if width == 0 || height == 0 || rgba.len() < expected {
         return Err(AgentError::Capture("PNG için geçersiz kare boyutu".into()));
     }
-    let mut data = rgba[..expected].to_vec();
-    force_opaque(&mut data);
-    let mut buf = Vec::with_capacity(expected / 2 + 1024);
+    let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+    for px in rgba[..expected].chunks_exact(4) {
+        rgb.extend_from_slice(&px[..3]);
+    }
+    let mut buf = Vec::with_capacity(expected / 4 + 1024);
     {
         let mut encoder = png::Encoder::new(&mut buf, width, height);
-        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
         let mut writer = encoder
             .write_header()
             .map_err(|e| AgentError::Capture(format!("PNG başlığı yazılamadı: {e}")))?;
         writer
-            .write_image_data(&data)
+            .write_image_data(&rgb)
             .map_err(|e| AgentError::Capture(format!("PNG verisi yazılamadı: {e}")))?;
     }
     Ok(buf)

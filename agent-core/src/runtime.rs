@@ -194,9 +194,13 @@ pub struct RuntimeConfig {
     pub observation_element_limit: usize,
     /// Modele giden ekran görüntüsünün azami genişliği (px).
     pub screenshot_max_width: u32,
-    /// Eylemlerden sonra ekranın oturması için bekleme.
+    /// Eylemlerden sonra ekranın oturması için EN UZUN bekleme. Ekran
+    /// değişip durulursa (DeskDive tarzı kare karşılaştırması) daha erken
+    /// devam edilir; ekran hiç değişmezse bu süre kadar beklenir.
     pub settle: Duration,
-    /// Sanal imlecin hedefe süzülmesi için eylem öncesi bekleme.
+    /// Ekranın durulduğuna bakmadan önceki en kısa bekleme.
+    pub settle_min: Duration,
+    /// Sanal imlecin hedefe süzülmesi için eylem öncesi ek bekleme.
     pub cursor_glide: Duration,
     /// Tıklamadan hemen sonra gelen klavye eylemi öncesi bekleme (odağın
     /// hedef alana geçmesi için).
@@ -218,7 +222,10 @@ impl Default for RuntimeConfig {
             observation_element_limit: 80,
             screenshot_max_width: 1280,
             settle: Duration::from_millis(700),
-            cursor_glide: Duration::from_millis(350),
+            settle_min: Duration::from_millis(60),
+            // Gerçek imleç ve yapay zekâ imleci birlikte yolculuk eder
+            // (90–220 ms); ayrıca beklemeye gerek yok.
+            cursor_glide: Duration::ZERO,
             focus_settle: Duration::from_millis(250),
             max_verification_rejections: 2,
             max_no_effect_repeats: 2,
@@ -269,6 +276,12 @@ pub struct AgentRuntime {
     current_step: RwLock<Option<u32>>,
     settings: RwLock<RuntimeSettings>,
     last_observation: Mutex<Option<ScreenParseResult>>,
+    /// Son gözlemdeki karenin özeti (eylemin ekranı değiştirip
+    /// değiştirmediğini anlamak için).
+    observed_frame_hash: Mutex<Option<u64>>,
+    /// Eylem sonrası "ekran duruldu" denetiminde yakalanan kare; bir sonraki
+    /// gözlem ekranı yeniden yakalamadan bunu kullanır.
+    settled_frame: Mutex<Option<CapturedFrame>>,
     /// "Bu uygulama için her zaman izin ver" listesi (oturum içi).
     always_allowed_apps: Mutex<HashSet<String>>,
     pending: Mutex<HashMap<String, oneshot::Sender<ConsentDecision>>>,
@@ -381,6 +394,8 @@ impl AgentRuntime {
             current_step: RwLock::new(None),
             settings: RwLock::new(settings),
             last_observation: Mutex::new(None),
+            observed_frame_hash: Mutex::new(None),
+            settled_frame: Mutex::new(None),
             always_allowed_apps: Mutex::new(HashSet::new()),
             pending: Mutex::new(HashMap::new()),
             running: AtomicBool::new(false),
@@ -392,12 +407,18 @@ impl AgentRuntime {
 
     /// Yerel konumlandırıcıyı takar ya da (`None`) çıkarır.
     pub fn set_local_grounder(&self, grounder: Option<Arc<dyn LocalGrounder>>) {
-        *self.local_grounder.write().unwrap_or_else(|e| e.into_inner()) = grounder;
+        *self
+            .local_grounder
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = grounder;
     }
 
     /// Yerel konumlandırıcı yüklü mü?
     pub fn has_local_grounder(&self) -> bool {
-        self.local_grounder.read().unwrap_or_else(|e| e.into_inner()).is_some()
+        self.local_grounder
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 
     /// Zaman aşımı / tur ayarlarını değiştirir (testler ve gelişmiş kullanım).
@@ -446,6 +467,22 @@ impl AgentRuntime {
             current_step_id: self.current_step.read().ok().and_then(|g| *g),
             kill_active: self.kill.is_active(),
         }
+    }
+
+    /// Ajan şu an ekranı kullanıyor mu (gözlem / karar / eylem)? Fiziksel
+    /// devralma yalnızca bu durumlarda görevi durdurur; onay beklerken
+    /// kullanıcının fareyle düğmelere basması serbesttir.
+    pub fn is_acting(&self) -> bool {
+        !self.kill.is_active()
+            && matches!(
+                self.state.read().map(|s| *s).unwrap_or_default(),
+                AgentState::Observing | AgentState::Planning | AgentState::Executing
+            )
+    }
+
+    /// Bir görev sürüyor mu (onay bekleme dahil)?
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
     }
 
     pub fn emit(&self, event: AgentEvent) {
@@ -615,8 +652,16 @@ impl AgentRuntime {
             .capture
             .lock()
             .map_err(|_| AgentError::Capture("yakalama kilidi bozuk".into()))?;
-        let mut frame = cap.capture()?;
+        // Eylem sonrası durulma denetiminin yakaladığı kare hâlâ günceldir.
+        let settled = self.settled_frame.lock().ok().and_then(|mut f| f.take());
+        let mut frame = match settled {
+            Some(frame) => frame,
+            None => cap.capture()?,
+        };
         let backend = cap.backend_name().to_string();
+        if let Ok(mut h) = self.observed_frame_hash.lock() {
+            *h = Some(frame_hash(&frame));
+        }
 
         let mut parsed = self.parser.parse(&frame)?;
         parsed.backend = format!("{backend}+{}", parsed.backend);
@@ -860,6 +905,10 @@ Kısa, net ve güvenli yanıtlar ver. Asla parola/anahtar isteme.",
         };
 
         // Sonuç ne olursa olsun: imleci söndür, adımı temizle, durumu kapat.
+        // Bu görevde yakalanan kare bir sonraki göreve taşınmaz.
+        if let Ok(mut f) = self.settled_frame.lock() {
+            *f = None;
+        }
         self.set_step(None);
         let _ = self.overlay.hide();
         match &result {
@@ -1035,6 +1084,54 @@ tıklayıp tekrar deneyin.",
     }
 
     /// Kill switch tetiklenene kadar bekler (100 ms aralıkla yoklar).
+    /// Eylemlerden sonra ekranın durulmasını bekler (DeskDive uyarlaması).
+    ///
+    /// Sabit 700 ms yerine kareler karşılaştırılır: ekran gözlemdeki hâlinden
+    /// farklılaştıktan sonra art arda iki kare aynı kalırsa hemen devam
+    /// edilir ve son kare bir sonraki gözlemde yeniden kullanılır. Ekran hiç
+    /// değişmezse (uygulama geç tepki veriyor olabilir) `settle` süresinin
+    /// tamamı beklenir; davranış eskisinden yavaş olmaz.
+    async fn settle_screen(&self) {
+        let max = self.config.settle;
+        if max.is_zero() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        tokio::time::sleep(self.config.settle_min.min(max)).await;
+        let before = self.observed_frame_hash.lock().ok().and_then(|h| *h);
+        let mut previous: Option<u64> = None;
+        // Yakalama süresi sınırı aşmasın diye son yakalama payı bırakılır.
+        let last_capture = max.saturating_sub(Duration::from_millis(150));
+        while started.elapsed() < last_capture {
+            if self.kill.is_active() {
+                return;
+            }
+            let frame = match self.capture.lock() {
+                Ok(mut cap) => cap.capture().ok(),
+                Err(_) => None,
+            };
+            let Some(frame) = frame else {
+                break;
+            };
+            let hash = frame_hash(&frame);
+            let changed = before.is_none_or(|b| b != hash);
+            if changed && previous == Some(hash) {
+                tracing::debug!(ms = started.elapsed().as_millis() as u64, "ekran duruldu");
+                if let Ok(mut f) = self.settled_frame.lock() {
+                    *f = Some(frame);
+                }
+                return;
+            }
+            previous = Some(hash);
+            // DXGI yakalayıcı ekran sabitken zaten bekler; GDI yedeğinde kısa ara.
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        let rest = max.saturating_sub(started.elapsed());
+        if !rest.is_zero() {
+            tokio::time::sleep(rest).await;
+        }
+    }
+
     async fn wait_for_kill(&self) {
         while !self.kill.is_active() {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1225,7 +1322,7 @@ uygulanmadı. Farklı bir yol seç (başka öğe, klavye kısayolu veya önce do
             }
 
             if acted {
-                tokio::time::sleep(self.config.settle).await;
+                self.settle_screen().await;
             }
 
             if let Some(summary) = claimed_done {
@@ -1401,7 +1498,10 @@ döndür: {\"thought\":\"...\",\"steps\":[...]}"
         let settings = self.settings();
         let action = step.action.clone();
         let local = if settings.local_grounder {
-            self.local_grounder.read().unwrap_or_else(|e| e.into_inner()).clone()
+            self.local_grounder
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
         } else {
             None
         };
@@ -1819,6 +1919,23 @@ fn action_key(action: &Action) -> Option<String> {
 
 /// Parola alanlarının bulunduğu bölgeleri karede siyaha boyar (KVKK: parola
 /// alanındaki karakterler/noktalar modele gitmez). Boyanan alan sayısı.
+/// Karenin hızlı özeti: her 4. satırda her 4. piksel (eşitlik denetimi için).
+fn frame_hash(frame: &CapturedFrame) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    frame.width.hash(&mut h);
+    frame.height.hash(&mut h);
+    let row = frame.width as usize * 4;
+    if row > 0 {
+        for line in frame.rgba.chunks(row).step_by(4) {
+            for px in line.chunks_exact(16) {
+                px[..3].hash(&mut h);
+            }
+        }
+    }
+    h.finish()
+}
+
 fn redact_password_fields(frame: &mut CapturedFrame, elements: &[ScreenElement]) -> usize {
     let (fw, fh) = (frame.width as i64, frame.height as i64);
     if fw == 0 || fh == 0 || frame.rgba.len() < (fw * fh * 4) as usize {
@@ -2388,7 +2505,13 @@ mod tests {
 
     struct FixedLocal;
     impl LocalGrounder for FixedLocal {
-        fn locate(&self, target: &str, _png: &str, _w: u32, _h: u32) -> std::result::Result<Option<(f64, f64)>, String> {
+        fn locate(
+            &self,
+            target: &str,
+            _png: &str,
+            _w: u32,
+            _h: u32,
+        ) -> std::result::Result<Option<(f64, f64)>, String> {
             Ok((target == "Kaydet düğmesine tıkla").then_some((300.0, 250.0)))
         }
     }
@@ -2618,5 +2741,83 @@ mod tests {
         assert!(matches!(res, Err(AgentError::Killed)));
         assert_eq!(rt.state_snapshot().state, AgentState::Killed);
         drop(provider);
+    }
+
+    /// Sıradaki her yakalamada verilen değerle dolu küçük bir kare döndürür
+    /// (son değer tekrar eder).
+    struct SeqCapture {
+        values: Vec<u8>,
+        next: usize,
+    }
+    impl ScreenCapture for SeqCapture {
+        fn capture(&mut self) -> Result<CapturedFrame> {
+            let v = self.values[self.next.min(self.values.len() - 1)];
+            self.next += 1;
+            Ok(CapturedFrame {
+                rgba: vec![v; 64 * 64 * 4],
+                width: 64,
+                height: 64,
+                monitor: 0,
+                captured_at_ms: self.next as i64,
+            })
+        }
+        fn encode_png(&self, frame: &CapturedFrame, max_width: u32) -> Result<Vec<u8>> {
+            FakeCapture.encode_png(frame, max_width)
+        }
+        fn backend_name(&self) -> &str {
+            "seq"
+        }
+        fn set_crop(&mut self, _crop: Option<BBox>) {}
+    }
+
+    fn settle_runtime(values: &[u8], settle_ms: u64) -> AgentRuntime {
+        let (rt, _p, _e, _o) = runtime(vec![]);
+        let rt = rt.with_config(RuntimeConfig {
+            settle: Duration::from_millis(settle_ms),
+            settle_min: Duration::ZERO,
+            ..RuntimeConfig::default()
+        });
+        *rt.capture.lock().unwrap() = Box::new(SeqCapture {
+            values: values.to_vec(),
+            next: 0,
+        });
+        rt
+    }
+
+    #[tokio::test]
+    async fn settle_ends_early_once_the_changed_screen_is_still() {
+        let rt = settle_runtime(&[0, 9, 9], 2_000);
+        let before = rt.observe_blocking().unwrap();
+        drop(before);
+        let started = std::time::Instant::now();
+        rt.settle_screen().await;
+        assert!(started.elapsed() < Duration::from_millis(1_000));
+        // Durulan kare bir sonraki gözlemde yeniden yakalanmadan kullanılır.
+        assert!(rt.settled_frame.lock().unwrap().is_some());
+        rt.observe_blocking().unwrap();
+        assert!(rt.settled_frame.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn settle_waits_the_full_time_when_nothing_changes() {
+        let rt = settle_runtime(&[0], 250);
+        rt.observe_blocking().unwrap();
+        let started = std::time::Instant::now();
+        rt.settle_screen().await;
+        assert!(started.elapsed() >= Duration::from_millis(250));
+        assert!(rt.settled_frame.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn acting_is_only_reported_while_the_agent_uses_the_screen() {
+        let (rt, _p, _e, _o) = runtime(vec![]);
+        assert!(!rt.is_acting());
+        rt.set_state(AgentState::Executing);
+        assert!(rt.is_acting());
+        rt.set_state(AgentState::AwaitingConsent);
+        assert!(!rt.is_acting());
+        rt.set_state(AgentState::Planning);
+        rt.trigger_kill("test");
+        assert!(!rt.is_acting());
     }
 }

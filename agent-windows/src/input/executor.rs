@@ -17,7 +17,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agent_core::action_executor::ActionExecutor;
 use agent_core::error::{AgentError, Result};
@@ -48,10 +48,13 @@ use windows::UI::Input::Preview::Injection::{
 #[cfg(feature = "uwp-injector")]
 use windows_collections::IIterable;
 
-/// Animasyon adımı sayısı (gerçek imleç overlay ile birlikte hareket eder).
-const MOVE_STEPS: u32 = 8;
-/// Adım arası süre (ms).
-const MOVE_STEP_MS: u64 = 15;
+/// İmleç yolculuğu: mesafeye göre 90–220 ms, ~60 Hz örnek, ease-out
+/// (DeskDive `travel`). Süre overlay ile aynıdır; yapay zekâ imleci ve
+/// gerçek imleç birlikte varır.
+pub const TRAVEL_MIN_MS: f64 = 90.0;
+pub const TRAVEL_MAX_MS: f64 = 220.0;
+const TRAVEL_MS_PER_PX: f64 = 0.20;
+const TRAVEL_HZ: u64 = 60;
 /// Tıkla basılı tutma süresi (ms).
 const CLICK_HOLD_MS: u64 = 30;
 /// Çift tık aralığı (ms).
@@ -102,22 +105,33 @@ impl WindowsExecutor {
         }
     }
 
-    /// İmleci hedefe animasyonla taşır (gerçek imleç + overlay).
+    /// İmleci hedefe yumuşak (ease-out) bir yolculukla taşır. Her örnek
+    /// başlangıca göre zamanlanır; yavaş bir adım gecikme biriktirmez.
     async fn animate_to(&self, x: f64, y: f64) -> Result<()> {
         let (cx, cy) = cursor_pos()?;
-        for step in 1..=MOVE_STEPS {
-            self.check_kill()?;
-            let t = step as f64 / MOVE_STEPS as f64;
-            let px = cx + (x - cx) * t;
-            let py = cy + (y - cy) * t;
-            set_cursor_pos(px, py)?;
-            if let Some(overlay) = &self.overlay {
-                let _ = overlay.move_cursor(px, py);
+        let dist = (x - cx).hypot(y - cy);
+        if dist > 3.0 {
+            let duration_us = (travel_ms(dist) * 1000.0) as u64;
+            let steps = (duration_us * TRAVEL_HZ).div_ceil(1_000_000).max(1);
+            let started = Instant::now();
+            for i in 1..steps {
+                self.check_kill()?;
+                let deadline = started + Duration::from_micros(duration_us * i / steps);
+                let now = Instant::now();
+                if now > deadline {
+                    continue;
+                }
+                tokio::time::sleep(deadline - now).await;
+                let t = ease_out(i as f64 / steps as f64);
+                set_cursor_pos(cx + (x - cx) * t, cy + (y - cy) * t)?;
             }
-            if step < MOVE_STEPS {
-                tokio::time::sleep(Duration::from_millis(MOVE_STEP_MS)).await;
+            let end = started + Duration::from_micros(duration_us);
+            let now = Instant::now();
+            if end > now {
+                tokio::time::sleep(end - now).await;
             }
         }
+        self.check_kill()?;
         set_cursor_pos(x, y)?;
         if let Some(overlay) = &self.overlay {
             let _ = overlay.move_cursor(x, y);
@@ -248,8 +262,21 @@ fn cursor_pos() -> Result<(f64, f64)> {
     Ok((pt.x as f64, pt.y as f64))
 }
 
+/// Mesafeye göre yolculuk süresi (ms).
+pub fn travel_ms(dist: f64) -> f64 {
+    (TRAVEL_MIN_MS + TRAVEL_MS_PER_PX * dist).clamp(TRAVEL_MIN_MS, TRAVEL_MAX_MS)
+}
+
+/// Hızlı başlayıp yumuşak duran eğri (ease-out quad).
+pub fn ease_out(t: f64) -> f64 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(2)
+}
+
 fn set_cursor_pos(x: f64, y: f64) -> Result<()> {
-    unsafe { SetCursorPos(x.round() as i32, y.round() as i32) }
+    let (px, py) = (x.round() as i32, y.round() as i32);
+    // Kendi hareketimiz fiziksel devralma sayılmasın.
+    crate::takeover::note_synthetic_move(px, py);
+    unsafe { SetCursorPos(px, py) }
         .map_err(|e| AgentError::Action(format!("imleç taşınamadı: {e}")))?;
     Ok(())
 }
@@ -279,7 +306,7 @@ fn send_mouse(flags: MOUSE_EVENT_FLAGS, data: u32) -> Result<()> {
                 mouseData: data,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: crate::takeover::MARKER,
             },
         },
     };
@@ -305,7 +332,7 @@ fn send_key(code: u16, up: bool) -> Result<()> {
                 wScan: scan,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: crate::takeover::MARKER,
             },
         },
     };
@@ -332,7 +359,7 @@ fn type_char(c: char) -> Result<()> {
                     KEYEVENTF_UNICODE
                 },
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: crate::takeover::MARKER,
             },
         },
     };
