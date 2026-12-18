@@ -3,6 +3,15 @@
 TÜBİTAK Bilgisayar Kullanıcısı Ajanı için belirgin değişiklikler bu dosyada
 dokümante edilir.
 
+## [Yayımlanmadı]
+
+### Hız ve imleç (DeskDive'dan uyarlandı, arayüz değişmedi)
+- Gerçek imleç hedefe 90–220 ms'lik yumuşak (ease-out) bir yolculukla gider; yapay zekâ imleci aynı süre ve yolla birlikte varır (önce ayrı 350 ms süzülme beklemesi vardı)
+- Fiziksel devralma: ajan ekranı kullanırken fareyi oynatmak, tıklamak, kaydırmak ya da bir tuşa basmak ajanı anında durdurur; çift Esc görev sürerken her zaman durdurur. "Devam et" ile sürdürülür
+- Eylem sonrası sabit 700 ms bekleme yerine ekran kareleri karşılaştırılır: ekran değişip durulunca hemen devam edilir, durulan kare yeniden yakalanmadan gözlemde kullanılır (ekran hiç değişmezse eskisi gibi 700 ms)
+- Modele giden PNG alfasız (RGB) ve hızlı sıkıştırmayla kodlanır
+- Kaynak: [lymvista/DeskDive](https://github.com/lymvista/DeskDive) (MIT OR Apache-2.0)
+
 ## [Windows 0.10.1] - 2026-12-18
 
 ### Düzeltme

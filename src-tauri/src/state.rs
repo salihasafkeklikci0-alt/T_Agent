@@ -151,6 +151,37 @@ impl AppState {
             hotkey_runtime.trigger_kill("hotkey");
         }));
 
+        // Fiziksel devralma (DeskDive): ajan çalışırken kullanıcı fareyi
+        // oynatır ya da bir tuşa basarsa ajan anında durur; çift Esc görev
+        // sürdükçe (onay beklerken de) durdurur. "Devam et" ile yeniden başlatılır.
+        let armed_runtime = Arc::clone(&runtime);
+        let takeover_runtime = Arc::clone(&runtime);
+        agent_windows::spawn_takeover_watch(
+            Arc::new(move |kind| match kind {
+                agent_windows::TakeoverKind::DoubleEscape => armed_runtime.is_running(),
+                _ => armed_runtime.is_acting(),
+            }),
+            Arc::new(move |kind: agent_windows::TakeoverKind| {
+                if takeover_runtime.kill_switch().is_active() {
+                    return;
+                }
+                takeover_runtime.emit(AgentEvent::Log {
+                    level: "warn".into(),
+                    message: match kind {
+                        agent_windows::TakeoverKind::Mouse => {
+                            "Fareyi kullandığınız için ajan durdu. Devam etmek için \"Devam et\"e basın."
+                        }
+                        agent_windows::TakeoverKind::Key => {
+                            "Klavyeyi kullandığınız için ajan durdu. Devam etmek için \"Devam et\"e basın."
+                        }
+                        agent_windows::TakeoverKind::DoubleEscape => "Çift Esc ile ajan durduruldu.",
+                    }
+                    .into(),
+                });
+                takeover_runtime.trigger_kill(kind.source());
+            }),
+        );
+
         Ok((
             AppState {
                 runtime,

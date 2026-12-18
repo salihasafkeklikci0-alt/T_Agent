@@ -190,8 +190,12 @@ mod tests {
         let zp = d.join("m.zip");
         {
             let mut w = zip::ZipWriter::new(std::fs::File::create(&zp).unwrap());
-            let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-            for n in agent_goclick::MODEL_FILES.iter().chain(&["../kaçak.txt", "baska.exe"]) {
+            let o = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for n in agent_goclick::MODEL_FILES
+                .iter()
+                .chain(&["../kaçak.txt", "baska.exe"])
+            {
                 w.start_file(*n, o).unwrap();
                 w.write_all(b"x").unwrap();
             }
