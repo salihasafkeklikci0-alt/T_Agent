@@ -68,14 +68,17 @@ pub fn note_synthetic_move(x: i32, y: i32) {
     RECENT_SYNTHETIC[slot].store(pack(x, y), Ordering::SeqCst);
 }
 
-/// Olay ajandan mı geldi?
-pub fn is_synthetic(injected: bool, extra: usize, at: (i32, i32)) -> bool {
-    let packed = pack(at.0, at.1);
+/// Olay ajandan mı geldi? Nokta eşleşmesi yalnızca imleç hareketinde
+/// geçerlidir: kullanıcı ajanın bıraktığı noktada tıklarsa bu fizikseldir.
+pub fn is_synthetic(injected: bool, extra: usize, motion_at: Option<(i32, i32)>) -> bool {
     injected
         || extra == MARKER
-        || RECENT_SYNTHETIC
-            .iter()
-            .any(|p| p.load(Ordering::SeqCst) == packed)
+        || motion_at.is_some_and(|(x, y)| {
+            let packed = pack(x, y);
+            RECENT_SYNTHETIC
+                .iter()
+                .any(|p| p.load(Ordering::SeqCst) == packed)
+        })
 }
 
 /// Fiziksel fare hareketi devralma eşiğini aştı mı?
@@ -120,6 +123,8 @@ mod win {
         armed: ArmedFn,
         on_takeover: TakeoverFn,
         cursor: Cell<POINT>,
+        /// Fiziksel hareketin başladığı nokta; küçük adımlar birikir.
+        anchor: Cell<Option<POINT>>,
         escape_down: Cell<bool>,
         last_escape: Cell<Option<Instant>>,
     }
@@ -142,16 +147,25 @@ mod win {
             let synthetic = is_synthetic(
                 event.flags & LLMHF_INJECTED != 0,
                 event.dwExtraInfo,
-                (event.pt.x, event.pt.y),
+                (message == WM_MOUSEMOVE).then_some((event.pt.x, event.pt.y)),
             );
             if synthetic {
+                self.anchor.set(None);
                 return;
             }
             let takeover = match message {
-                WM_MOUSEMOVE => exceeds_deadband(
-                    f64::from(event.pt.x - previous.x),
-                    f64::from(event.pt.y - previous.y),
-                ),
+                WM_MOUSEMOVE => {
+                    if !(self.armed)(TakeoverKind::Mouse) {
+                        self.anchor.set(None);
+                        return;
+                    }
+                    let anchor = self.anchor.get().unwrap_or(previous);
+                    self.anchor.set(Some(anchor));
+                    exceeds_deadband(
+                        f64::from(event.pt.x - anchor.x),
+                        f64::from(event.pt.y - anchor.y),
+                    )
+                }
                 WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => true,
                 WM_MOUSEWHEEL | WM_MOUSEHWHEEL => (event.mouseData >> 16) as i16 != 0,
                 _ => false,
@@ -222,6 +236,7 @@ mod win {
                 armed,
                 on_takeover,
                 cursor: Cell::new(cursor),
+                anchor: Cell::new(None),
                 escape_down: Cell::new(false),
                 last_escape: Cell::new(None),
             });
@@ -267,11 +282,13 @@ mod tests {
 
     #[test]
     fn own_moves_are_not_physical() {
-        assert!(is_synthetic(true, 0, (1, 1)));
-        assert!(is_synthetic(false, MARKER, (1, 1)));
+        assert!(is_synthetic(true, 0, None));
+        assert!(is_synthetic(false, MARKER, None));
         note_synthetic_move(-40, 900);
-        assert!(is_synthetic(false, 0, (-40, 900)));
-        assert!(!is_synthetic(false, 0, (-40, 901)));
+        assert!(is_synthetic(false, 0, Some((-40, 900))));
+        assert!(!is_synthetic(false, 0, Some((-40, 901))));
+        // Ajanın bıraktığı noktadaki fiziksel tık/tekerlek devralmadır.
+        assert!(!is_synthetic(false, 0, None));
     }
 
     #[test]
