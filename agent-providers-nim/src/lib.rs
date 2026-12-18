@@ -17,5 +17,5 @@ pub use pricing::price_for;
 /// Tüm kurulumlar bu adresi kullanır; kullanıcı ayarı yoktur.
 pub const DEFAULT_BASE_URL: &str = "https://evren-llmapi.ssyz.org.tr/v1";
 
-/// Varsayılan model: MiMo-V2.6-Pro (OSWorld-Verified 82.0; EVREN ölçümünde 1-3 sn).
-pub const DEFAULT_MODEL: &str = "mimo-v2.6-pro";
+/// Varsayılan model: Qwen3-VL-30B (EVREN'de ekran görüntülü çağrıda ~3,7 sn).
+pub const DEFAULT_MODEL: &str = "qwen3-vl-30b";

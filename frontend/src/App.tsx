@@ -1176,7 +1176,7 @@ export default function App() {
             <section>
               <h2>Yapay zekâ</h2>
               <p className="hint">
-                Model: MiMo-V2.6-Pro (yanıt vermezse Qwen3-VL-30B). Servis: EVREN. Tüm
+                Model: Qwen3-VL-30B (yanıt vermezse Qwen3.8-Flash-Next). Servis: EVREN. Tüm
                 kurulumlarda aynıdır, değiştirilemez.
               </p>
               <Switch
