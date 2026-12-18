@@ -91,10 +91,9 @@ impl GoClick {
                 .map(Mutex::new)
                 .map_err(|e| format!("{name}: {e}"))
         };
-        let meta: Meta = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("meta.json")).map_err(err)?,
-        )
-        .map_err(err)?;
+        let meta: Meta =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).map_err(err)?)
+                .map_err(err)?;
         if meta.image_size.len() != 2 || meta.image_mean.len() != 3 || meta.image_std.len() != 3 {
             return Err("meta.json beklenen biçimde değil".into());
         }
@@ -124,15 +123,26 @@ impl GoClick {
     }
 
     /// Hedefin merkezi, 0-1 aralığında (x, y).
-    pub fn locate_normalized(&self, target: &str, img: &image::RgbImage) -> Result<Option<(f64, f64)>, String> {
+    pub fn locate_normalized(
+        &self,
+        target: &str,
+        img: &image::RgbImage,
+    ) -> Result<Option<(f64, f64)>, String> {
         let (shape, data) = self.pixels(img);
         let feats = {
             let mut s = self.vision.lock().map_err(err)?;
             let out = s
-                .run(ort::inputs!["pixel_values" => Tensor::from_array((shape, data)).map_err(err)?])
+                .run(
+                    ort::inputs!["pixel_values" => Tensor::from_array((shape, data)).map_err(err)?],
+                )
                 .map_err(err)?;
-            let (sh, d) = out["image_features"].try_extract_tensor::<f32>().map_err(err)?;
-            (sh.iter().map(|&v| v as usize).collect::<Vec<_>>(), d.to_vec())
+            let (sh, d) = out["image_features"]
+                .try_extract_tensor::<f32>()
+                .map_err(err)?;
+            (
+                sh.iter().map(|&v| v as usize).collect::<Vec<_>>(),
+                d.to_vec(),
+            )
         };
         let enc = self.tokenizer.encode(prompt(target), true).map_err(err)?;
         let ids: Vec<i64> = enc.get_ids().iter().map(|&v| v as i64).collect();
@@ -144,8 +154,13 @@ impl GoClick {
                     "input_ids" => Tensor::from_array(([1usize, ids.len()], ids)).map_err(err)?
                 ])
                 .map_err(err)?;
-            let (sh, d) = out["encoder_hidden_states"].try_extract_tensor::<f32>().map_err(err)?;
-            (sh.iter().map(|&v| v as usize).collect::<Vec<_>>(), d.to_vec())
+            let (sh, d) = out["encoder_hidden_states"]
+                .try_extract_tensor::<f32>()
+                .map_err(err)?;
+            (
+                sh.iter().map(|&v| v as usize).collect::<Vec<_>>(),
+                d.to_vec(),
+            )
         };
         let mut seq = self.meta.start_ids.clone();
         let mut dec = self.decoder.lock().map_err(err)?;
@@ -184,11 +199,20 @@ pub fn parse_locs(tokens: &[String]) -> Option<(f64, f64)> {
             .ok()
     });
     let (x, y) = (v.next()?, v.next()?);
-    Some((x.min(999) as f64 / 1000.0 + 0.0005, y.min(999) as f64 / 1000.0 + 0.0005))
+    Some((
+        x.min(999) as f64 / 1000.0 + 0.0005,
+        y.min(999) as f64 / 1000.0 + 0.0005,
+    ))
 }
 
 impl LocalGrounder for GoClick {
-    fn locate(&self, target: &str, image_png_b64: &str, image_w: u32, image_h: u32) -> Result<Option<(f64, f64)>, String> {
+    fn locate(
+        &self,
+        target: &str,
+        image_png_b64: &str,
+        image_w: u32,
+        image_h: u32,
+    ) -> Result<Option<(f64, f64)>, String> {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(image_png_b64)
             .map_err(err)?;
@@ -207,7 +231,16 @@ mod tests {
     fn parses_first_two_locations() {
         let t = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            parse_locs(&t(&["</s>", "<s>", "(", "<loc_500>", ",", "<loc_250>", ")", "</s>"])),
+            parse_locs(&t(&[
+                "</s>",
+                "<s>",
+                "(",
+                "<loc_500>",
+                ",",
+                "<loc_250>",
+                ")",
+                "</s>"
+            ])),
             Some((0.5005, 0.2505))
         );
         let (x, y) = parse_locs(&t(&["<loc_1000>", "<loc_3>"])).unwrap();
@@ -218,7 +251,9 @@ mod tests {
     /// Gerçek modelle uçtan uca: `GOCLICK_DIR` (ve Linux'ta `ORT_DYLIB_PATH`) verilirse çalışır.
     #[test]
     fn real_model_finds_a_button_when_available() {
-        let Ok(dir) = std::env::var("GOCLICK_DIR") else { return };
+        let Ok(dir) = std::env::var("GOCLICK_DIR") else {
+            return;
+        };
         let lib = std::env::var("ORT_DYLIB_PATH").ok().map(PathBuf::from);
         let g = GoClick::load(Path::new(&dir), lib).expect("yükleme");
         // Beyaz zemin, sağ altta mavi "Kaydet" kutusu yerine düz renkli blok: nokta görüntü içinde olmalı.

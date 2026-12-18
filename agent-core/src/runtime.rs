@@ -140,8 +140,13 @@ pub struct RuntimeSettings {
 }
 
 /// Ana model yanıt vermezse EVREN'de sırayla denenecek görsel modeller.
+/// MiMo adı ölçümde DeepSeek-V4.1-Flash'a yönleniyor ve ekranda olmayan öğeye
+/// koordinat uydurabildi; yalnızca son çare olarak listede.
 pub fn default_fallback_models() -> Vec<String> {
-    vec!["qwen3-vl-30b".to_string(), "qwen3.8-flash-next".to_string()]
+    vec![
+        "qwen3.8-flash-next".to_string(),
+        "mimo-v2.6-pro".to_string(),
+    ]
 }
 
 fn default_grounder_model() -> String {
@@ -153,9 +158,9 @@ fn default_true() -> bool {
 }
 
 /// Varsayılan görsel dil modeli (ekran görüntüsü okuyabilir): EVREN'deki
-/// MiMo-V2.6-Pro (OSWorld-Verified 82.0). 2026-12-14 EVREN ölçümünde DeepSeek-V4.1-Flash
-/// 4-6 sn, MiMo 1-3 sn, Qwen3-VL-30B 1 sn sürdü; yedek Qwen3-VL-30B.
-pub const DEFAULT_VISION_MODEL: &str = "mimo-v2.6-pro";
+/// Qwen3-VL-30B. Ekran görüntülü çağrılarda ~3,7 sn ile en hızlısı; MiMo-V2.6-Pro
+/// adı gerçekte DeepSeek-V4.1-Flash'a yönleniyor (6-22 sn).
+pub const DEFAULT_VISION_MODEL: &str = "qwen3-vl-30b";
 
 impl Default for RuntimeSettings {
     fn default() -> Self {
@@ -1100,12 +1105,15 @@ tıklayıp tekrar deneyin.",
         tokio::time::sleep(self.config.settle_min.min(max)).await;
         let before = self.observed_frame_hash.lock().ok().and_then(|h| *h);
         let mut previous: Option<u64> = None;
-        while started.elapsed() < max {
-            if self.kill.is_active() {
+        loop {
+            // Yakalama yeni kare beklerken üst sınırı aşmasın: bekleme kalan
+            // süreyle sınırlanır, süre bittiyse yakalamaya hiç girilmez.
+            let left = max.saturating_sub(started.elapsed());
+            if left.is_zero() || self.kill.is_active() {
                 return;
             }
             let frame = match self.capture.lock() {
-                Ok(mut cap) => cap.capture().ok(),
+                Ok(mut cap) => cap.capture_within(left).ok(),
                 Err(_) => None,
             };
             let Some(frame) = frame else {
@@ -1122,7 +1130,8 @@ tıklayıp tekrar deneyin.",
             }
             previous = Some(hash);
             // DXGI yakalayıcı ekran sabitken zaten bekler; GDI yedeğinde kısa ara.
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            let left = max.saturating_sub(started.elapsed());
+            tokio::time::sleep(Duration::from_millis(30).min(left)).await;
         }
         let rest = max.saturating_sub(started.elapsed());
         if !rest.is_zero() {
@@ -1584,6 +1593,31 @@ döndür: {\"thought\":\"...\",\"steps\":[...]}"
         }
     }
 
+    /// Fare eyleminin noktası modele gönderilen görüntünün dışındaysa ret
+    /// gerekçesi. Bulunan bir `element_id` varsa öğenin merkezi kullanılacağı
+    /// için nokta önemsizdir.
+    fn off_image_point(&self, action: &Action, obs: &TurnObservation) -> Option<String> {
+        let (x, y) = action_point(action)?;
+        let image = obs.image.as_ref()?;
+        if let Action::Click { element_id, .. } | Action::DoubleClick { element_id, .. } = action {
+            if element_id
+                .as_deref()
+                .is_some_and(|id| self.find_element(id).is_some())
+            {
+                return None;
+            }
+        }
+        let w = obs.parsed.width as f64 * image.scale;
+        let h = obs.parsed.height as f64 * image.scale;
+        let inside = (0.0..=w).contains(&x) && (0.0..=h).contains(&y);
+        (w > 0.0 && h > 0.0 && !inside).then(|| {
+            format!(
+                "({x:.0}, {y:.0}) noktası ekran görüntüsünün ({w:.0}x{h:.0}) dışında; \
+eylem uygulanmadı. Yalnızca ekranda gerçekten gördüğün öğeleri hedefle"
+            )
+        })
+    }
+
     /// Görüntü uzayındaki eylemi ekran koordinatlarına çevirir. `element_id`
     /// verilmiş ve bulunmuşsa öğenin gerçek merkezi kullanılır (daha isabetli).
     fn to_screen_action(&self, action: &Action, scale: f64) -> (Action, Option<ScreenElement>) {
@@ -1695,6 +1729,19 @@ döndür: {\"thought\":\"...\",\"steps\":[...]}"
 
         // --- konumlandırma (isteğe bağlı) + koordinat dönüşümü + hedef öğe + risk ---
         let model_action = self.ground_action(step, obs).await;
+        // Model ekran görüntüsünün dışına düşen bir nokta verdiyse (olmayan bir
+        // simgeye uydurulmuş koordinat) tıklanmaz; model yeniden gözlemler.
+        if let Some(reason) = self.off_image_point(&model_action, obs) {
+            step.status = StepStatus::Failed;
+            self.emit(AgentEvent::StepEnd {
+                step_id: step.id,
+                status: step.status,
+                detail: reason.clone(),
+            });
+            self.audit
+                .log_action(&model_action.describe_tr(), "rejected", None);
+            return Ok(StepResult::Failed(reason));
+        }
         let (action, target) = self.to_screen_action(&model_action, obs.scale());
         let classification = self.risk.classify(&action, target.as_ref());
         step.risk = classification.level;
@@ -2804,6 +2851,61 @@ mod tests {
         rt.settle_screen().await;
         assert!(started.elapsed() >= Duration::from_millis(250));
         assert!(rt.settled_frame.lock().unwrap().is_none());
+    }
+
+    /// DXGI gibi yeni kare için 150 ms bekleyen ve ekranı hiç durulmayan
+    /// (her karesi farklı) yakalayıcı.
+    struct SlowCapture {
+        next: u8,
+    }
+    impl ScreenCapture for SlowCapture {
+        fn capture(&mut self) -> Result<CapturedFrame> {
+            self.capture_within(Duration::from_millis(150))
+        }
+        fn capture_within(&mut self, wait: Duration) -> Result<CapturedFrame> {
+            std::thread::sleep(wait.min(Duration::from_millis(150)));
+            self.next = self.next.wrapping_add(1);
+            Ok(CapturedFrame {
+                rgba: vec![self.next; 64 * 64 * 4],
+                width: 64,
+                height: 64,
+                monitor: 0,
+                captured_at_ms: self.next as i64,
+            })
+        }
+        fn encode_png(&self, frame: &CapturedFrame, max_width: u32) -> Result<Vec<u8>> {
+            FakeCapture.encode_png(frame, max_width)
+        }
+        fn backend_name(&self) -> &str {
+            "slow"
+        }
+        fn set_crop(&mut self, _crop: Option<BBox>) {}
+    }
+
+    #[tokio::test]
+    async fn settle_never_overruns_its_limit_when_capture_blocks() {
+        let rt = settle_runtime(&[0], 400);
+        rt.observe_blocking().unwrap();
+        *rt.capture.lock().unwrap() = Box::new(SlowCapture { next: 0 });
+        let started = std::time::Instant::now();
+        rt.settle_screen().await;
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(400), "{took:?}");
+        // Eski döngü son yakalamada 150 ms daha bekleyip ~550 ms'ye çıkıyordu.
+        assert!(took < Duration::from_millis(470), "{took:?}");
+        assert!(rt.settled_frame.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn clicks_outside_the_screenshot_are_not_executed() {
+        let (rt, _provider, executor, _overlay) = runtime(vec![
+            r#"{"thought":"Simge sağ altta.","steps":[
+                {"intent":"Simgeye tıkla","action":{"type":"click","x":4000,"y":2600}}]}"#,
+            r#"{"thought":"Simge yok.","steps":[{"intent":"Bitir","action":{"type":"done","summary":"Yok"}}]}"#,
+            r#"{"verified":true,"evidence":"ok"}"#,
+        ]);
+        rt.run_goal("simgeye tıkla".into()).await.unwrap();
+        assert!(executor.actions.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

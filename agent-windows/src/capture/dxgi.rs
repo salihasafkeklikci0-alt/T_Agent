@@ -157,10 +157,14 @@ impl DxgiCapture {
 
 impl ScreenCapture for DxgiCapture {
     fn capture(&mut self) -> Result<CapturedFrame> {
+        self.capture_within(CAPTURE_WAIT)
+    }
+
+    fn capture_within(&mut self, wait: Duration) -> Result<CapturedFrame> {
         // Windows Graphics Capture yalnızca ekran DEĞİŞTİĞİNDE kare üretir;
         // ekran sabitse son kare hâlâ günceldir. Yeni kare için kısa bir süre
         // bekle, gelmezse son kareyi kullan; hiç kare yoksa GDI yedeğine düş.
-        let deadline = Instant::now() + CAPTURE_WAIT;
+        let deadline = Instant::now() + wait.min(CAPTURE_WAIT);
         loop {
             let latest = match self.latest.lock() {
                 Ok(slot) => slot.as_ref().cloned(),

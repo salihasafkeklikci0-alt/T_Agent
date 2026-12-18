@@ -239,9 +239,74 @@ pub fn is_extended_key(code: u16) -> bool {
     )
 }
 
+/// Ajanın enjekte edip henüz bırakmadığı girdiler (tuş VK kodları ve fare
+/// düğmelerinin "bırak" bayrakları). Ajan durdurulduğunda yalnızca bunlar
+/// bırakılır; kullanıcının fiziksel girdilerine dokunulmaz.
+#[derive(Debug, Default)]
+pub struct HeldInputs {
+    keys: Vec<u16>,
+    buttons: Vec<u32>,
+}
+
+impl HeldInputs {
+    pub fn press_key(&mut self, code: u16) {
+        if !self.keys.contains(&code) {
+            self.keys.push(code);
+        }
+    }
+
+    /// Tuş bizim tarafımızdan basılı tutuluyorsa kaydı siler ve `true`
+    /// döner; değilse (ör. durdurmada zaten bırakıldı) "bırak" gönderilmez.
+    pub fn release_key(&mut self, code: u16) -> bool {
+        let before = self.keys.len();
+        self.keys.retain(|k| *k != code);
+        self.keys.len() != before
+    }
+
+    pub fn press_button(&mut self, up_flag: u32) {
+        if !self.buttons.contains(&up_flag) {
+            self.buttons.push(up_flag);
+        }
+    }
+
+    pub fn release_button(&mut self, up_flag: u32) -> bool {
+        let before = self.buttons.len();
+        self.buttons.retain(|b| *b != up_flag);
+        self.buttons.len() != before
+    }
+
+    /// Basılı kalan her şeyi boşaltır: tuşlar basılış sırasının tersiyle
+    /// (önce ana tuş, sonra Ctrl/Alt), ardından fare düğmeleri.
+    pub fn drain(&mut self) -> (Vec<u16>, Vec<u32>) {
+        let mut keys = std::mem::take(&mut self.keys);
+        keys.reverse();
+        (keys, std::mem::take(&mut self.buttons))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_inputs_release_only_what_the_agent_still_holds() {
+        let mut held = HeldInputs::default();
+        // Normal akış: bas → bırak; kayıt kalmaz, durdurmada bir şey gönderilmez.
+        held.press_key(vk::CONTROL);
+        assert!(held.release_key(vk::CONTROL));
+        assert_eq!(held.drain(), (vec![], vec![]));
+
+        // Ctrl+Shift basılıyken ve sol düğme inikken durduruldu.
+        held.press_key(vk::CONTROL);
+        held.press_key(vk::SHIFT);
+        held.press_key(vk::SHIFT);
+        held.press_button(0x0004);
+        assert_eq!(held.drain(), (vec![vk::SHIFT, vk::CONTROL], vec![0x0004]));
+
+        // Durdurmadan sonra yarıda kalan eylemin kendi "bırak"ı tekrar gitmez.
+        assert!(!held.release_key(vk::CONTROL));
+        assert!(!held.release_button(0x0004));
+    }
 
     #[test]
     fn media_keys() {
