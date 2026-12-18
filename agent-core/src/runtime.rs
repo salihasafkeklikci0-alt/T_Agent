@@ -143,7 +143,10 @@ pub struct RuntimeSettings {
 /// MiMo adı ölçümde DeepSeek-V4.1-Flash'a yönleniyor ve ekranda olmayan öğeye
 /// koordinat uydurabildi; yalnızca son çare olarak listede.
 pub fn default_fallback_models() -> Vec<String> {
-    vec!["qwen3.8-flash-next".to_string(), "mimo-v2.6-pro".to_string()]
+    vec![
+        "qwen3.8-flash-next".to_string(),
+        "mimo-v2.6-pro".to_string(),
+    ]
 }
 
 fn default_grounder_model() -> String {
@@ -1596,8 +1599,7 @@ döndür: {\"thought\":\"...\",\"steps\":[...]}"
     fn off_image_point(&self, action: &Action, obs: &TurnObservation) -> Option<String> {
         let (x, y) = action_point(action)?;
         let image = obs.image.as_ref()?;
-        if let Action::Click { element_id, .. } | Action::DoubleClick { element_id, .. } = action
-        {
+        if let Action::Click { element_id, .. } | Action::DoubleClick { element_id, .. } = action {
             if element_id
                 .as_deref()
                 .is_some_and(|id| self.find_element(id).is_some())
