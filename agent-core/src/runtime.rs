@@ -1100,12 +1100,15 @@ tıklayıp tekrar deneyin.",
         tokio::time::sleep(self.config.settle_min.min(max)).await;
         let before = self.observed_frame_hash.lock().ok().and_then(|h| *h);
         let mut previous: Option<u64> = None;
-        while started.elapsed() < max {
-            if self.kill.is_active() {
+        loop {
+            // Yakalama yeni kare beklerken üst sınırı aşmasın: bekleme kalan
+            // süreyle sınırlanır, süre bittiyse yakalamaya hiç girilmez.
+            let left = max.saturating_sub(started.elapsed());
+            if left.is_zero() || self.kill.is_active() {
                 return;
             }
             let frame = match self.capture.lock() {
-                Ok(mut cap) => cap.capture().ok(),
+                Ok(mut cap) => cap.capture_within(left).ok(),
                 Err(_) => None,
             };
             let Some(frame) = frame else {
@@ -1122,7 +1125,8 @@ tıklayıp tekrar deneyin.",
             }
             previous = Some(hash);
             // DXGI yakalayıcı ekran sabitken zaten bekler; GDI yedeğinde kısa ara.
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            let left = max.saturating_sub(started.elapsed());
+            tokio::time::sleep(Duration::from_millis(30).min(left)).await;
         }
         let rest = max.saturating_sub(started.elapsed());
         if !rest.is_zero() {
@@ -2803,6 +2807,49 @@ mod tests {
         let started = std::time::Instant::now();
         rt.settle_screen().await;
         assert!(started.elapsed() >= Duration::from_millis(250));
+        assert!(rt.settled_frame.lock().unwrap().is_none());
+    }
+
+    /// DXGI gibi yeni kare için 150 ms bekleyen ve ekranı hiç durulmayan
+    /// (her karesi farklı) yakalayıcı.
+    struct SlowCapture {
+        next: u8,
+    }
+    impl ScreenCapture for SlowCapture {
+        fn capture(&mut self) -> Result<CapturedFrame> {
+            self.capture_within(Duration::from_millis(150))
+        }
+        fn capture_within(&mut self, wait: Duration) -> Result<CapturedFrame> {
+            std::thread::sleep(wait.min(Duration::from_millis(150)));
+            self.next = self.next.wrapping_add(1);
+            Ok(CapturedFrame {
+                rgba: vec![self.next; 64 * 64 * 4],
+                width: 64,
+                height: 64,
+                monitor: 0,
+                captured_at_ms: self.next as i64,
+            })
+        }
+        fn encode_png(&self, frame: &CapturedFrame, max_width: u32) -> Result<Vec<u8>> {
+            FakeCapture.encode_png(frame, max_width)
+        }
+        fn backend_name(&self) -> &str {
+            "slow"
+        }
+        fn set_crop(&mut self, _crop: Option<BBox>) {}
+    }
+
+    #[tokio::test]
+    async fn settle_never_overruns_its_limit_when_capture_blocks() {
+        let rt = settle_runtime(&[0], 400);
+        rt.observe_blocking().unwrap();
+        *rt.capture.lock().unwrap() = Box::new(SlowCapture { next: 0 });
+        let started = std::time::Instant::now();
+        rt.settle_screen().await;
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(400), "{took:?}");
+        // Eski döngü son yakalamada 150 ms daha bekleyip ~550 ms'ye çıkıyordu.
+        assert!(took < Duration::from_millis(470), "{took:?}");
         assert!(rt.settled_frame.lock().unwrap().is_none());
     }
 

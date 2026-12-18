@@ -16,6 +16,12 @@ pub trait ScreenCapture: Send {
     /// Son kareyi yakala (gerekirse oturumu başlatır).
     fn capture(&mut self) -> Result<CapturedFrame>;
 
+    /// Yeni kareyi en fazla `wait` kadar bekleyerek yakalar; süre dolarsa
+    /// eldeki son kare döner. Bekleme yapmayan yakalayıcılar için `capture`.
+    fn capture_within(&mut self, _wait: std::time::Duration) -> Result<CapturedFrame> {
+        self.capture()
+    }
+
     /// Zaten yakalanmış kareyi `max_width` genişliğe küçültüp PNG'ye kodlar
     /// (ham PNG baytları). Aynı kare hem modele hem onay modalına gider;
     /// ikinci kez ekran yakalanmaz.
