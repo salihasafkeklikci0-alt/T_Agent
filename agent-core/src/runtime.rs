@@ -905,6 +905,10 @@ Kısa, net ve güvenli yanıtlar ver. Asla parola/anahtar isteme.",
         };
 
         // Sonuç ne olursa olsun: imleci söndür, adımı temizle, durumu kapat.
+        // Bu görevde yakalanan kare bir sonraki göreve taşınmaz.
+        if let Ok(mut f) = self.settled_frame.lock() {
+            *f = None;
+        }
         self.set_step(None);
         let _ = self.overlay.hide();
         match &result {
