@@ -206,20 +206,36 @@ impl WindowsExecutor {
     }
 
     /// Ajanın basılı tuttuğu tuş ve düğmeleri bırakır; başka girdiye dokunmaz.
+    ///
+    /// Durdurma fiziksel devralma kancasının (WH_*_LL) içinden de gelir;
+    /// kanca geri çağırımı uzarsa Windows kancayı sessizce kaldırabilir. Bu
+    /// yüzden kayıt burada boşaltılır, "bırak" olayları ayrı iş parçacığında
+    /// yalnızca `SendInput` ile gönderilir (tuş durumu sisteme geneldir).
     fn release_held(&self) {
         let (keys, buttons) = match self.held.lock() {
             Ok(mut h) => h.drain(),
             Err(_) => return,
         };
-        for code in keys {
-            if let Err(e) = self.inject_key(code, true) {
-                tracing::warn!("durdurmada tuş bırakılamadı (0x{code:02X}): {e}");
-            }
+        if keys.is_empty() && buttons.is_empty() {
+            return;
         }
-        for up in buttons {
-            if let Err(e) = self.inject_mouse(MOUSE_EVENT_FLAGS(up)) {
-                tracing::warn!("durdurmada fare düğmesi bırakılamadı: {e}");
-            }
+        let spawned = std::thread::Builder::new()
+            .name("girdi-birak".into())
+            .spawn(move || {
+                for code in keys {
+                    if let Err(e) = send_key(code, true) {
+                        tracing::warn!("durdurmada tuş bırakılamadı (0x{code:02X}): {e}");
+                    }
+                }
+                for up in buttons {
+                    if let Err(e) = send_mouse(MOUSE_EVENT_FLAGS(up), 0) {
+                        tracing::warn!("durdurmada fare düğmesi bırakılamadı: {e}");
+                    }
+                }
+                tracing::info!("durdurmada ajanın basılı bıraktığı girdiler serbest bırakıldı");
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("girdi bırakma iş parçacığı başlatılamadı: {e}");
         }
     }
 
