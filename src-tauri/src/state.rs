@@ -71,7 +71,11 @@ impl AppState {
         // EVREN_API_KEY gizli değerinden gömülür (geliştirmede ortamdan okunur).
         // Eski sürümlerden kalan NVIDIA anahtarı kullanılmaz.
         let config = NimConfig {
+            // CI'da gizli değer tanımlı değilse boş dize gömülür; o zaman da
+            // çalışma anındaki ortam değişkenine düşülür.
             api_key: option_env!("EVREN_API_KEY")
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
                 .map(str::to_string)
                 .or_else(|| std::env::var("EVREN_API_KEY").ok())
                 .map(|k| k.trim().to_string())
