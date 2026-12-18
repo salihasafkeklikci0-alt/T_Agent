@@ -140,8 +140,10 @@ pub struct RuntimeSettings {
 }
 
 /// Ana model yanıt vermezse EVREN'de sırayla denenecek görsel modeller.
+/// MiMo adı ölçümde DeepSeek-V4.1-Flash'a yönleniyor ve ekranda olmayan öğeye
+/// koordinat uydurabildi; yalnızca son çare olarak listede.
 pub fn default_fallback_models() -> Vec<String> {
-    vec!["qwen3-vl-30b".to_string(), "qwen3.8-flash-next".to_string()]
+    vec!["qwen3.8-flash-next".to_string(), "mimo-v2.6-pro".to_string()]
 }
 
 fn default_grounder_model() -> String {
@@ -153,9 +155,9 @@ fn default_true() -> bool {
 }
 
 /// Varsayılan görsel dil modeli (ekran görüntüsü okuyabilir): EVREN'deki
-/// MiMo-V2.6-Pro (OSWorld-Verified 82.0). 2026-12-14 EVREN ölçümünde DeepSeek-V4.1-Flash
-/// 4-6 sn, MiMo 1-3 sn, Qwen3-VL-30B 1 sn sürdü; yedek Qwen3-VL-30B.
-pub const DEFAULT_VISION_MODEL: &str = "mimo-v2.6-pro";
+/// Qwen3-VL-30B. Ekran görüntülü çağrılarda ~3,7 sn ile en hızlısı; MiMo-V2.6-Pro
+/// adı gerçekte DeepSeek-V4.1-Flash'a yönleniyor (6-22 sn).
+pub const DEFAULT_VISION_MODEL: &str = "qwen3-vl-30b";
 
 impl Default for RuntimeSettings {
     fn default() -> Self {
@@ -1588,6 +1590,32 @@ döndür: {\"thought\":\"...\",\"steps\":[...]}"
         }
     }
 
+    /// Fare eyleminin noktası modele gönderilen görüntünün dışındaysa ret
+    /// gerekçesi. Bulunan bir `element_id` varsa öğenin merkezi kullanılacağı
+    /// için nokta önemsizdir.
+    fn off_image_point(&self, action: &Action, obs: &TurnObservation) -> Option<String> {
+        let (x, y) = action_point(action)?;
+        let image = obs.image.as_ref()?;
+        if let Action::Click { element_id, .. } | Action::DoubleClick { element_id, .. } = action
+        {
+            if element_id
+                .as_deref()
+                .is_some_and(|id| self.find_element(id).is_some())
+            {
+                return None;
+            }
+        }
+        let w = obs.parsed.width as f64 * image.scale;
+        let h = obs.parsed.height as f64 * image.scale;
+        let inside = (0.0..=w).contains(&x) && (0.0..=h).contains(&y);
+        (w > 0.0 && h > 0.0 && !inside).then(|| {
+            format!(
+                "({x:.0}, {y:.0}) noktası ekran görüntüsünün ({w:.0}x{h:.0}) dışında; \
+eylem uygulanmadı. Yalnızca ekranda gerçekten gördüğün öğeleri hedefle"
+            )
+        })
+    }
+
     /// Görüntü uzayındaki eylemi ekran koordinatlarına çevirir. `element_id`
     /// verilmiş ve bulunmuşsa öğenin gerçek merkezi kullanılır (daha isabetli).
     fn to_screen_action(&self, action: &Action, scale: f64) -> (Action, Option<ScreenElement>) {
@@ -1699,6 +1727,19 @@ döndür: {\"thought\":\"...\",\"steps\":[...]}"
 
         // --- konumlandırma (isteğe bağlı) + koordinat dönüşümü + hedef öğe + risk ---
         let model_action = self.ground_action(step, obs).await;
+        // Model ekran görüntüsünün dışına düşen bir nokta verdiyse (olmayan bir
+        // simgeye uydurulmuş koordinat) tıklanmaz; model yeniden gözlemler.
+        if let Some(reason) = self.off_image_point(&model_action, obs) {
+            step.status = StepStatus::Failed;
+            self.emit(AgentEvent::StepEnd {
+                step_id: step.id,
+                status: step.status,
+                detail: reason.clone(),
+            });
+            self.audit
+                .log_action(&model_action.describe_tr(), "rejected", None);
+            return Ok(StepResult::Failed(reason));
+        }
         let (action, target) = self.to_screen_action(&model_action, obs.scale());
         let classification = self.risk.classify(&action, target.as_ref());
         step.risk = classification.level;
@@ -2851,6 +2892,18 @@ mod tests {
         // Eski döngü son yakalamada 150 ms daha bekleyip ~550 ms'ye çıkıyordu.
         assert!(took < Duration::from_millis(470), "{took:?}");
         assert!(rt.settled_frame.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn clicks_outside_the_screenshot_are_not_executed() {
+        let (rt, _provider, executor, _overlay) = runtime(vec![
+            r#"{"thought":"Simge sağ altta.","steps":[
+                {"intent":"Simgeye tıkla","action":{"type":"click","x":4000,"y":2600}}]}"#,
+            r#"{"thought":"Simge yok.","steps":[{"intent":"Bitir","action":{"type":"done","summary":"Yok"}}]}"#,
+            r#"{"verified":true,"evidence":"ok"}"#,
+        ]);
+        rt.run_goal("simgeye tıkla".into()).await.unwrap();
+        assert!(executor.actions.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
